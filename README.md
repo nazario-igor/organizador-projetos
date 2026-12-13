@@ -71,7 +71,8 @@ O app traz um conector (MCP) para o Claude consultar e preencher os seus projeto
 3. Peça, por exemplo: "o que está atrasado no Organizador?" ou "crie no projeto X as tarefas que saíram desta ata".
 
 **O que ele faz:** consulta projetos, agenda, horas e anotações; cria e edita projetos, briefing, tarefas, subtarefas, entregas,
-reuniões e anotações. **O que ele não faz:** excluir itens, arquivar projetos ou alterar horas registradas.
+reuniões e anotações; arquiva (e desarquiva) projetos; lança horas e corrige as que ele mesmo lançou. **O que ele não faz:** excluir itens ou
+alterar as horas registradas por você, pelo timer ou por reuniões.
 
 O conector roda só no seu Mac e não abre nada na rede; ele não funciona no Claude do celular, do site ou da nuvem. O que o
 Claude consulta é enviado a ele, como numa conversa. Antes de uma alteração, o app guarda uma cópia da base em `backups`

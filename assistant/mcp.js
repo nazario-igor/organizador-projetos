@@ -17,7 +17,8 @@ const INSTRUCTIONS = `Dados do Organizador de Projetos, o app de gestão de proj
 
 Como usar bem:
 - Consulte antes de alterar: ver_projeto traz os ids e evita duplicar o que já existe.
-- Não há ação para excluir nem para alterar horas. Se for preciso, diga à pessoa para fazer no app.
+- Não há ação para excluir. Se for preciso, diga à pessoa para fazer no app. Projeto encerrado: arquive, se ela pedir.
+- Horas: lance só o que a pessoa informou ou confirmou, nunca estimativas. Você só corrige os registros que você lançou.
 - Não invente datas, valores, contatos nem decisões. Se faltar algo importante, pergunte; se supuser uma data, avise.
 - Para trabalhos maiores (muitas tarefas, mudar várias datas), mostre o plano e espere o ok antes de gravar.
 - Trabalho grande: uma tarefa-mãe com subtarefas. Aprovação, envio ou lançamento num dia: entrega. Conversa com horário: reunião.

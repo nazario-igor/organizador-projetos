@@ -2,6 +2,14 @@
 
 Cada versão tem uma seção `## x.y.z`. O texto dela aparece no aviso de atualização do app.
 
+## 1.4.1
+
+**Conector do Claude: arquivar e lançar horas.**
+
+- O Claude pode **arquivar** (e desarquivar) projetos e **lançar horas** já trabalhadas, uma ou várias de uma vez
+- Ele recusa horário futuro e avisa quando o período coincide com outro registro ou com o timer ligado
+- Ele só corrige as horas que ele mesmo lançou. As suas, as do timer e as de reuniões continuam só com você, e nada é excluído
+
 ## 1.4.0
 
 **Conector para o Claude.**

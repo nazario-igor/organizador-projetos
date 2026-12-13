@@ -1,5 +1,5 @@
 // Ações que o assistente (Claude) pode fazer nos dados. Cada ação valida tudo antes: ou grava por inteiro, ou não muda nada.
-// Não há ação de excluir nem de mexer no registro de horas.
+// Não há ação de excluir. Nas horas, o assistente só acrescenta registros e corrige os que ele mesmo lançou (byAssistant).
 const fs = require('fs');
 const path = require('path');
 
@@ -209,6 +209,46 @@ function applyProject(p, a) {
   }
 }
 
+// ---------- Horas ----------
+const showEntry = (S, e) => compact({
+  id: e.id, projeto: projName(S, e.projectId), tarefa: (S.tasks.find((t) => t.id === e.taskId) || {}).title, descricao: e.description,
+  data: U.toKey(new Date(e.start)), hora_inicio: U.fmtTime(e.start), hora_fim: U.fmtTime(e.end), horas: Math.round(ms(e) / 36000) / 100, lancado_pelo_assistente: !!e.byAssistant,
+});
+function applyEntry(S, e, a) {
+  if (has(a, 'projeto')) { const p = findProject(S, a.projeto); if (e.projectId !== p.id) { e.projectId = p.id; e.taskId = null; } }
+  if (has(a, 'tarefa')) {
+    if (!a.tarefa) e.taskId = null;
+    else {
+      const t = byId(S.tasks, a.tarefa, 'a tarefa');
+      if (t.projectId !== e.projectId) fail('tarefa: precisa ser do mesmo projeto do registro.');
+      e.taskId = t.id;
+    }
+  }
+  if (has(a, 'descricao')) e.description = text(a.descricao, 'descricao', { max: 1000 }).replace(/\s+/g, ' ');
+  if (['data', 'hora_inicio', 'hora_fim'].some((k) => has(a, k))) {
+    const day = has(a, 'data') ? date(a.data, 'data') : U.toKey(new Date(e.start));
+    const from = has(a, 'hora_inicio') ? time(a.hora_inicio, 'hora_inicio') : U.fmtTime(e.start);
+    const to = has(a, 'hora_fim') ? time(a.hora_fim, 'hora_fim') : U.fmtTime(e.end);
+    if (from === to) fail('hora_fim: precisa ser diferente de hora_inicio.');
+    const s = new Date(`${day}T${from}:00`), f = new Date(`${to < from ? U.addDays(day, 1) : day}T${to}:00`); // passou da meia-noite
+    if (f > new Date()) fail(`${day} ${from}–${to}: só dá para lançar horas que já passaram.`);
+    e.start = s.toISOString(); e.end = f.toISOString();
+  }
+}
+// Evita contar o mesmo período duas vezes (inclusive com o timer ligado), a não ser que a pessoa confirme.
+function checkOverlap(S, entries, allow) {
+  if (allow) return;
+  const others = [...S.timeEntries];
+  if (S.timer.running && S.timer.startedAt) others.push({ id: 'timer', projectId: S.timer.projectId, description: 'timer ligado agora', start: S.timer.startedAt, end: new Date().toISOString() });
+  for (const e of entries) {
+    const hit = others.find((x) => x.id !== e.id && new Date(x.start) < new Date(e.end) && new Date(x.end) > new Date(e.start));
+    if (hit) {
+      const show = (x) => `${U.fmtDate(U.toKey(new Date(x.start)))} ${U.fmtTime(x.start)}–${U.fmtTime(x.end)}`;
+      fail(`${show(e)} coincide com outro registro (${show(hit)}, ${projName(S, hit.projectId) || 'sem projeto'}${hit.description ? `: ${hit.description}` : ''}). Confirme com a pessoa; se for isso mesmo, envie permitir_sobreposicao: true.`);
+    }
+  }
+}
+
 // ---------- Descrição das ações ----------
 const str = (description, extra = {}) => ({ type: 'string', description, ...extra });
 const nullable = (description, extra = {}) => ({ type: ['string', 'null'], description, ...extra });
@@ -242,6 +282,12 @@ const PROJECT_FIELDS = {
   cor: str('Cor do projeto.', { enum: U.CORES }),
   briefing: { type: 'object', description: 'Campos do briefing a preencher; os que não forem enviados ficam como estão.', additionalProperties: false, properties: Object.fromEntries(Object.entries(BRIEFING).map(([k, l]) => [k, str(l)])) },
 };
+
+const ENTRY_FIELDS = {
+  tarefa: nullable('Id da tarefa em que a pessoa trabalhou. null = só no projeto.'), descricao: str('O que foi feito.'),
+  data: str('AAAA-MM-DD.'), hora_inicio: str('HH:MM.'), hora_fim: str('HH:MM. Se for antes do início, entende que passou da meia-noite.'),
+};
+const OVERLAP = { type: 'boolean', description: 'Aceita um período que coincide com outro registro. Só use depois de a pessoa confirmar.' };
 
 // read: só consulta. run(S, args, opts) altera S (que é uma cópia) e devolve a resposta.
 const TOOLS = {
@@ -285,8 +331,8 @@ const TOOLS = {
     },
   },
   ver_horas: {
-    read: true, title: 'Ver horas', description: 'Soma as horas trabalhadas num período, por projeto e por tarefa. O assistente não altera horas.',
-    schema: schema({ de: str('AAAA-MM-DD'), ate: str('AAAA-MM-DD'), projeto: PROJECT }, ['de', 'ate']),
+    read: true, title: 'Ver horas', description: 'Soma as horas trabalhadas num período, por projeto e por tarefa. Com detalhar, lista também cada registro.',
+    schema: schema({ de: str('AAAA-MM-DD'), ate: str('AAAA-MM-DD'), projeto: PROJECT, detalhar: { type: 'boolean' } }, ['de', 'ate']),
     run: (S, a) => {
       const from = date(a.de, 'de'), to = date(a.ate, 'ate');
       const pid = has(a, 'projeto') ? findProject(S, a.projeto).id : null;
@@ -299,6 +345,7 @@ const TOOLS = {
           projeto: projName(S, l[0].projectId) || '(projeto excluído)', horas: sum(l),
           tarefas: group(l, (e) => e.taskId).map((g) => ({ tarefa: (S.tasks.find((t) => t.id === g[0].taskId) || {}).title || '(sem tarefa)', horas: sum(g) })),
         })),
+        ...(a.detalhar ? { registros: es.sort((x, y) => x.start.localeCompare(y.start)).map((e) => showEntry(S, e)) } : {}),
       };
     },
   },
@@ -338,6 +385,53 @@ const TOOLS = {
     title: 'Editar projeto', description: 'Altera nome, cliente, situação, cor ou campos do briefing. Só muda os campos enviados; cada campo do briefing enviado substitui o texto anterior.',
     schema: schema({ projeto: PROJECT, ...PROJECT_FIELDS }, ['projeto']),
     run: (S, a) => { const p = findProject(S, a.projeto); applyProject(p, a); return { alterado: showProject(S, p), briefing: compact(p.briefing || {}) }; },
+  },
+  arquivar_projeto: {
+    title: 'Arquivar projeto', description: 'Arquiva um projeto: ele sai das telas do dia a dia, sem perder nada. Com arquivar: false, traz de volta.',
+    schema: schema({ projeto: PROJECT, arquivar: { type: 'boolean', description: 'true arquiva (padrão); false desarquiva.' } }, ['projeto']),
+    run: (S, a) => {
+      const p = findProject(S, a.projeto);
+      const on = has(a, 'arquivar') ? bool(a.arquivar, 'arquivar') : true;
+      if (on && S.timer.running && S.timer.projectId === p.id) fail(`O timer está ligado em "${p.name}". A pessoa precisa pausar no app antes de arquivar.`);
+      if (on && !p.archived) { p.archived = true; p.archivedAt = new Date().toISOString(); }
+      if (!on) { delete p.archived; delete p.archivedAt; }
+      return { alterado: showProject(S, p) };
+    },
+  },
+  lancar_horas: {
+    title: 'Lançar horas', description: 'Registra horas já trabalhadas num projeto, uma ou várias de uma vez. Use só períodos que a pessoa informou ou confirmou: não estime. Recusa horário futuro e período que coincide com outro registro.',
+    schema: schema({
+      projeto: PROJECT,
+      registros: { type: 'array', minItems: 1, maxItems: 100, items: { type: 'object', additionalProperties: false, required: ['data', 'hora_inicio', 'hora_fim'], properties: ENTRY_FIELDS } },
+      permitir_sobreposicao: OVERLAP,
+    }, ['projeto', 'registros']),
+    run: (S, a) => {
+      const p = findProject(S, a.projeto);
+      const items = list(a.registros, 'registros');
+      if (!items.length || items.length > 100) fail('registros: envie de 1 a 100 itens.');
+      const made = items.map((x) => {
+        if (!x || typeof x !== 'object') fail('registros: cada item precisa ser um objeto.');
+        checkKeys(x, TOOLS.lancar_horas.schema.properties.registros.items, 'registros');
+        const e = { id: U.uid(), projectId: p.id, taskId: null, description: '', byAssistant: true };
+        applyEntry(S, e, x);
+        return e;
+      });
+      S.timeEntries.push(...made);
+      checkOverlap(S, made, a.permitir_sobreposicao === true);
+      return { projeto: p.name, total_horas: Math.round(made.reduce((n, e) => n + ms(e), 0) / 36000) / 100, lancadas: made.map((e) => showEntry(S, e)) };
+    },
+  },
+  corrigir_horas: {
+    title: 'Corrigir horas', description: 'Corrige um registro lançado pelo próprio assistente (pegue o id em ver_horas com detalhar). Os registros feitos pela pessoa, pelo timer ou por reunião só mudam no app.',
+    schema: schema({ id: str('Id do registro.'), projeto: PROJECT, ...ENTRY_FIELDS, permitir_sobreposicao: OVERLAP }, ['id']),
+    run: (S, a) => {
+      const e = byId(S.timeEntries, a.id, 'o registro de horas');
+      if (!e.byAssistant) fail('Este registro não foi lançado pelo assistente. A pessoa pode alterá-lo no app, na tela Horas.');
+      const was = `${e.start}|${e.end}`;
+      applyEntry(S, e, a);
+      if (was !== `${e.start}|${e.end}`) checkOverlap(S, [e], a.permitir_sobreposicao === true);
+      return { alterado: showEntry(S, e) };
+    },
   },
   criar_tarefas: {
     title: 'Criar tarefas', description: 'Cria uma ou várias tarefas, subtarefas e entregas num projeto, de uma vez. Para ligar itens criados juntos, dê um "ref" a cada um e use-o em tarefa_mae ou depende_de. Tarefa com subtarefas tem datas e progresso calculados. Quem depende de outra é empurrada para não começar antes de ela terminar.',
@@ -461,7 +555,7 @@ function checkKeys(a, sch, where = '') {
 }
 
 // O que mudou entre dois estados: só os itens novos ou alterados de cada lista.
-const LISTS = ['projects', 'tasks', 'notes', 'meetings'];
+const LISTS = ['projects', 'tasks', 'notes', 'meetings', 'timeEntries'];
 function diff(before, after) {
   const patch = {};
   for (const k of LISTS) {
@@ -504,7 +598,7 @@ function execute(store, name, args) {
 const isWrite = (name) => !!TOOLS[name] && !TOOLS[name].read;
 const describe = () => Object.entries(TOOLS).map(([name, t]) => ({
   name, title: t.title, description: t.description, inputSchema: t.schema,
-  annotations: { title: t.title, readOnlyHint: !!t.read, destructiveHint: /^editar_/.test(name), openWorldHint: false },
+  annotations: { title: t.title, readOnlyHint: !!t.read, destructiveHint: /^(editar|corrigir)_/.test(name), openWorldHint: false },
 }));
 
 module.exports = { execute, describe, isWrite, ToolError };

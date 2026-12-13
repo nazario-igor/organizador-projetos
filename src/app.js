@@ -2319,7 +2319,7 @@ function assistantSection(a) {
   const st = { connected: '✓ Conectado ao app do Claude neste Mac. Se ele já estava aberto, feche e abra de novo.', off: 'Ainda não conectado ao app do Claude.', missing: 'Não encontrei o app do Claude neste Mac.' }[a.claude];
   return `
     <h3>Assistente (Claude)</h3>
-    <p class="muted">Com o conector, o Claude consulta e preenche projetos, tarefas, reuniões, anotações e briefing quando você pede. Ele não exclui nada nem altera as horas registradas.</p>
+    <p class="muted">Com o conector, o Claude consulta e preenche projetos, tarefas, reuniões, anotações e briefing quando você pede. Também arquiva projetos e lança horas. Ele não exclui nada nem altera as horas registradas por você.</p>
     <label class="check"><input type="checkbox" data-bind="assistant-on" ${a.enabled ? 'checked' : ''}> Permitir que o Claude acesse as bases escolhidas</label>
     ${a.enabled ? `
       <div class="as-bases">${a.bases.map((b) => `<label class="check"><input type="checkbox" data-bind="assistant-base" data-id="${b.id}" ${b.allowed ? 'checked' : ''}> ${U.esc(b.name)}${b.current ? ' <span class="muted small">(aberta)</span>' : ''}</label>`).join('')}</div>
