@@ -2,6 +2,10 @@
 
 Cada versão tem uma seção `## x.y.z`. O texto dela aparece no aviso de atualização do app.
 
+## 1.4.2
+
+- **Verificar atualizações** não depende mais do limite de consultas do GitHub (o erro "GitHub respondeu 403"). Se o limite for atingido mesmo assim, o aviso diz a partir de que horas tentar
+
 ## 1.4.1
 
 **Conector do Claude: arquivar e lançar horas.**

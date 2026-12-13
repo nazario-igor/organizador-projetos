@@ -434,10 +434,19 @@ async function fetchLatestRelease() {
   if (process.env.ORGANIZADOR_UPDATE_TEST) return JSON.parse(fs.readFileSync(process.env.ORGANIZADOR_UPDATE_TEST, 'utf8'));
   if (!UPDATE_REPO || process.env.ORGANIZADOR_NO_UPDATE) return null;
   const { net } = require('electron');
-  const res = await net.fetch(`https://api.github.com/repos/${UPDATE_REPO}/releases/latest`, {
-    headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'organizador-projetos-app' },
-  });
+  const headers = { 'User-Agent': 'organizador-projetos-app' };
+  // Primeiro o arquivo publicado junto com a versão (scripts/release.js): não passa pelo limite de consultas do GitHub.
+  try {
+    const r = await net.fetch(`https://github.com/${UPDATE_REPO}/releases/latest/download/atualizacao.json`, { headers, cache: 'no-store' });
+    if (r.ok) { const rel = await r.json(); if (rel && rel.tag_name && Array.isArray(rel.assets)) return rel; }
+  } catch { /* tenta a consulta normal */ }
+  // Reserva: a consulta pública, limitada a 60 por hora por endereço de internet (somando outros programas e pessoas).
+  const res = await net.fetch(`https://api.github.com/repos/${UPDATE_REPO}/releases/latest`, { headers: { ...headers, Accept: 'application/vnd.github+json' } });
   if (res.status === 404) return null; // ainda não há versão publicada
+  if ((res.status === 403 || res.status === 429) && res.headers.get('x-ratelimit-remaining') === '0') {
+    const at = new Date(+res.headers.get('x-ratelimit-reset') * 1000 || Date.now() + 3600000);
+    throw Object.assign(new Error('limite de consultas'), { retryAt: at });
+  }
   if (!res.ok) throw new Error(`GitHub respondeu ${res.status}`);
   return res.json();
 }
@@ -477,9 +486,11 @@ async function checkForUpdates({ manual = false } = {}) {
       });
     }
   } catch (e) {
-    if (manual) dialog.showMessageBox(win, { type: 'warning', message: 'Não consegui verificar atualizações.', detail: `Confira a internet e tente de novo.\n(${e.message})` });
-    // Provavelmente sem internet: tenta de novo em 2 minutos (e quando a janela avisar que a conexão voltou).
-    else { clearTimeout(updateRetry); updateRetry = setTimeout(() => checkForUpdates(), 2 * 60 * 1000); }
+    if (manual) dialog.showMessageBox(win, { type: 'warning', message: 'Não consegui verificar atualizações.', detail: e.retryAt
+      ? `O GitHub limita quantas consultas sua rede pode fazer por hora, e esse limite foi atingido. Tente de novo depois das ${pad(e.retryAt.getHours())}:${pad(e.retryAt.getMinutes())}.`
+      : `Confira a internet e tente de novo.\n(${e.message})` });
+    // Provavelmente sem internet: tenta de novo em 2 minutos (e quando a janela avisar que a conexão voltou). No limite do GitHub, espera ele acabar.
+    else { clearTimeout(updateRetry); updateRetry = setTimeout(() => checkForUpdates(), Math.max(2 * 60 * 1000, e.retryAt ? Math.min(e.retryAt - Date.now() + 60000, 2 * 3600000) : 0)); }
   }
   return null;
 }

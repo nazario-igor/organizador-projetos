@@ -14,6 +14,7 @@ const { execFileSync, spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const crypto = require('crypto');
 
 const root = path.join(__dirname, '..');
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
@@ -88,5 +89,15 @@ if (args.includes('--so-build')) process.exit(0);
 const notesFile = path.join(os.tmpdir(), `organizador-notas-${version}.md`);
 fs.writeFileSync(notesFile, notes);
 console.log(`\n▶ Publicando v${version} em ${repo}…`);
-run(['release', 'create', `v${version}`, dmg, zip, '--repo', repo, '--target', targetSha, '--title', `Versão ${version}`, '--notes-file', notesFile], { stdio: 'inherit' });
+// Dados da versão no formato da API do GitHub: o app lê este arquivo para saber se há atualização, sem gastar o limite da API.
+const info = path.join(root, 'dist', 'atualizacao.json');
+const asset = (f) => ({
+  name: path.basename(f), size: fs.statSync(f).size, digest: `sha256:${crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex')}`,
+  browser_download_url: `https://github.com/${repo}/releases/download/v${version}/${path.basename(f)}`,
+});
+fs.writeFileSync(info, JSON.stringify({
+  tag_name: `v${version}`, name: `Versão ${version}`, body: notes, published_at: new Date().toISOString(),
+  html_url: `https://github.com/${repo}/releases/tag/v${version}`, assets: [asset(dmg), asset(zip)],
+}, null, 1));
+run(['release', 'create', `v${version}`, dmg, zip, info, '--repo', repo, '--target', targetSha, '--title', `Versão ${version}`, '--notes-file', notesFile], { stdio: 'inherit' });
 console.log(`\n✔ Pronto! Os apps instalados vão avisar sobre a versão ${version} em até 6 horas (ou em "Verificar atualizações…").\n`);
