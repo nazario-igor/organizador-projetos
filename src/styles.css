@@ -898,3 +898,6 @@ body.panning, body.panning * { cursor: grabbing !important; user-select: none; }
 .pauta-items { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; padding: 8px 10px; border: 1px dashed var(--line); border-radius: 8px; align-self: stretch; }
 .pauta-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; }
 .pauta-items .btn { align-self: flex-start; margin-top: 4px; }
+
+/* Ajustes: bases liberadas para o assistente */
+.as-bases { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 8px 24px; }

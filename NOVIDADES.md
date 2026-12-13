@@ -2,6 +2,14 @@
 
 Cada versão tem uma seção `## x.y.z`. O texto dela aparece no aviso de atualização do app.
 
+## 1.4.0
+
+**Conector para o Claude.**
+
+- Em **Ajustes → Assistente (Claude)**, dá para ligar um conector que deixa o Claude consultar e preencher projetos, briefing, tarefas, entregas, reuniões e anotações quando você pede
+- Vem **desligado**, e você escolhe quais bases ele acessa. Ele não exclui nada nem altera horas registradas
+- Funciona só neste Mac, sem abrir nada na rede. Antes de uma alteração, o app guarda uma cópia da base em **backups**
+
 ## 1.3.7
 
 **Tarefas decorrentes de reuniões.**

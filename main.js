@@ -1,16 +1,18 @@
 // Processo principal: janela, ícone na barra de menus, armazenamento e timer.
 const {
   app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, dialog, shell,
-  Notification, powerMonitor, nativeTheme,
+  Notification, powerMonitor, nativeTheme, clipboard,
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const { execFile, spawn } = require('child_process');
 
-const DATA_FILENAME = 'organizador-dados.json';
-const BASES_FILENAME = 'organizador-bases.json';
-const MAIN_BASE = 'principal'; // a base de sempre: usa o arquivo original (compatível com a versão 1.0.x)
+const bases = require('./assistant/bases');
+const assistantLink = require('./assistant/link');
+const assistantTools = require('./assistant/tools');
+
+const { BASES_FILENAME, MAIN_BASE } = bases;
 let config = { dataDir: null, theme: 'system', activeBase: MAIN_BASE };
 let currentBase = MAIN_BASE;
 let state = null;
@@ -44,22 +46,11 @@ const dataDir = () => config.dataDir || app.getPath('userData');
 // ---------- Bases de dados ----------
 // Cada base é um arquivo próprio na pasta de dados. A lista (com os nomes) fica em organizador-bases.json,
 // na mesma pasta, para valer também no outro Mac. A base "principal" é o arquivo de sempre.
-const validBaseId = (id) => typeof id === 'string' && /^[a-z0-9]{4,40}$/i.test(id);
-const baseFile = (id, dir = dataDir()) => path.join(dir, id === MAIN_BASE ? DATA_FILENAME : `organizador-dados-${id}.json`);
+const { normalize, defaultState, readStateFile } = bases;
+const baseFile = (id, dir = dataDir()) => bases.baseFile(id, dir);
 const dataFile = () => baseFile(currentBase);
-const backupDir = (id = currentBase) => (id === MAIN_BASE ? path.join(dataDir(), 'backups') : path.join(dataDir(), 'backups', id));
-
-function readBases(dir = dataDir()) {
-  let list = [];
-  try {
-    const j = JSON.parse(fs.readFileSync(path.join(dir, BASES_FILENAME), 'utf8'));
-    if (Array.isArray(j.bases)) list = j.bases.filter((b) => b && validBaseId(b.id) && typeof b.name === 'string');
-  } catch { /* ainda não há lista: só a base principal */ }
-  const seen = new Set();
-  list = list.filter((b) => !seen.has(b.id) && seen.add(b.id)).map((b) => ({ id: b.id, name: b.name.trim().slice(0, 60) || 'Sem nome' }));
-  if (!list.some((b) => b.id === MAIN_BASE)) list.unshift({ id: MAIN_BASE, name: 'Principal' });
-  return list;
-}
+const backupDir = (id = currentBase) => bases.backupDir(id, dataDir());
+const readBases = (dir = dataDir()) => bases.readBases(dir);
 function writeBases(list, dir = dataDir()) {
   fs.mkdirSync(dir, { recursive: true });
   const f = path.join(dir, BASES_FILENAME);
@@ -67,26 +58,6 @@ function writeBases(list, dir = dataDir()) {
   fs.renameSync(f + '.tmp', f);
 }
 const baseName = (id = currentBase) => (readBases().find((b) => b.id === id) || { name: 'Principal' }).name;
-
-function defaultState() {
-  return {
-    version: 1,
-    projects: [],
-    tasks: [],
-    notes: [],
-    meetings: [],
-    timeEntries: [],
-    timer: { running: false, projectId: null, taskId: null, description: '', startedAt: null },
-  };
-}
-
-function normalize(s) {
-  const d = defaultState();
-  s = Object.assign(d, s && typeof s === 'object' ? s : {});
-  for (const k of ['projects', 'tasks', 'notes', 'meetings', 'timeEntries']) if (!Array.isArray(s[k])) s[k] = [];
-  s.timer = Object.assign(defaultState().timer, s.timer || {});
-  return s;
-}
 
 function loadConfig() {
   try { config = { ...config, ...JSON.parse(fs.readFileSync(configPath(), 'utf8')) }; } catch { /* primeira execução */ }
@@ -169,7 +140,6 @@ function saveConfig() {
   fs.writeFileSync(configPath(), JSON.stringify(config, null, 2));
 }
 
-const readStateFile = (file) => normalize(JSON.parse(fs.readFileSync(file, 'utf8')));
 let startupNotice = null; // aviso mostrado quando a janela abrir (arquivo restaurado, timer recuperado)
 
 function loadState() {
@@ -208,9 +178,7 @@ function writeNow() {
       if (config.dataDir) throw new Error('pasta de dados inacessível');
       fs.mkdirSync(dataDir(), { recursive: true }); // pasta padrão: cria na primeira vez
     }
-    const tmp = f + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(state, null, 1));
-    fs.renameSync(tmp, f);
+    bases.writeStateFile(f, state);
     lastWriteMtime = fs.statSync(f).mtimeMs;
   } catch {
     onSaveFailed();
@@ -956,6 +924,84 @@ function buildAppMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+// ---------- Assistente (Claude) ----------
+// O conector (assistant/mcp.js) roda dentro do Claude e, com o app aberto, manda os pedidos para cá.
+let stopAssistant = null;
+let assistantQueue = Promise.resolve();
+function syncAssistant() {
+  const on = assistantLink.readSettings(config).enabled;
+  if (on && !stopAssistant) stopAssistant = assistantLink.listen(app.getPath('userData'), assistantRequest);
+  if (!on && stopAssistant) { stopAssistant(); stopAssistant = null; }
+}
+function assistantRequest(name, args) {
+  const job = assistantQueue.then(async () => {
+    await requestRendererFlush(); // o que a pessoa acabou de digitar entra antes
+    if (!dataAvailable() || saveFailed) throw new Error('A pasta de dados do Organizador não está acessível (disco desconectado?).');
+    checkExternalChange();
+    return assistantTools.execute({
+      settings: assistantLink.readSettings(config), bases: readBases(), openId: currentBase,
+      load: (id) => {
+        if (id === currentBase) return state;
+        try { return readStateFile(baseFile(id)); } catch { throw new Error('Não consegui ler o arquivo dessa base.'); }
+      },
+      save: assistantSave,
+    }, name, args);
+  });
+  assistantQueue = job.catch(() => {});
+  return job;
+}
+function assistantSave(id, next, patch) {
+  if (id !== currentBase) { bases.assistantBackup(id, dataDir()); bases.writeStateFile(baseFile(id), next); return null; }
+  writeNow();
+  bases.assistantBackup(id, dataDir());
+  next.timer = state.timer;
+  state = next;
+  const ok = writeNow();
+  // A janela junta só os itens alterados, para não perder o que estiver sendo editado nela.
+  if (win && !win.isDestroyed()) win.webContents.send('assistant:changed', { base: currentBase, patch });
+  updateTray();
+  return ok ? null : 'A alteração está no app, mas ainda não foi gravada no disco: a pasta de dados não está acessível.';
+}
+
+// Como o Claude abre o conector: o próprio executável do app, no modo Node.
+const connectorConfig = () => ({ command: process.execPath, args: [path.join(app.getAppPath(), 'assistant', 'mcp.js')], env: { ELECTRON_RUN_AS_NODE: '1' } });
+const CONNECTOR = 'organizador-de-projetos';
+const claudeConfigPath = () => process.env.ORGANIZADOR_CLAUDE_CONFIG || path.join(app.getPath('appData'), 'Claude', 'claude_desktop_config.json');
+function claudeStatus() {
+  const f = claudeConfigPath();
+  if (!fs.existsSync(path.dirname(f))) return 'missing';
+  try {
+    const c = (JSON.parse(fs.readFileSync(f, 'utf8')).mcpServers || {})[CONNECTOR];
+    const want = connectorConfig();
+    return c && c.command === want.command && JSON.stringify(c.args) === JSON.stringify(want.args) ? 'connected' : 'off';
+  } catch { return 'off'; }
+}
+// Acrescenta o conector à configuração do app do Claude, sem mexer no resto (e guarda uma cópia do arquivo anterior).
+function connectClaude() {
+  if (process.execPath.includes('/AppTranslocation/')) return { error: 'Mova o Organizador para a pasta Aplicativos, abra de novo e tente outra vez.' };
+  const f = claudeConfigPath();
+  if (!fs.existsSync(path.dirname(f))) return { error: 'Não encontrei o app do Claude neste Mac.' };
+  let c = {};
+  if (fs.existsSync(f)) {
+    try { c = JSON.parse(fs.readFileSync(f, 'utf8')); } catch { c = null; }
+    if (!c || typeof c !== 'object' || Array.isArray(c)) return { error: 'O arquivo de configuração do Claude está com um formato que não reconheci, então não mexi nele.' };
+    fs.copyFileSync(f, `${f}.antes-organizador`);
+  }
+  c.mcpServers = { ...(c.mcpServers || {}), [CONNECTOR]: connectorConfig() };
+  fs.writeFileSync(f + '.tmp', JSON.stringify(c, null, 2));
+  fs.renameSync(f + '.tmp', f);
+  return { ok: true };
+}
+function claudeCodeCommand() {
+  const q = (s) => `'${s.replace(/'/g, "'\\''")}'`;
+  const c = connectorConfig();
+  return `claude mcp add --scope user ${CONNECTOR} --env ELECTRON_RUN_AS_NODE=1 -- ${q(c.command)} ${q(c.args[0])}`;
+}
+function assistantInfo() {
+  const s = assistantLink.readSettings(config);
+  return { enabled: s.enabled, bases: readBases().map((b) => ({ ...b, allowed: s.bases.includes(b.id), current: b.id === currentBase })), claude: claudeStatus() };
+}
+
 // ---------- IPC ----------
 function registerIpc() {
   ipcMain.handle('state:get', () => state);
@@ -997,8 +1043,23 @@ function registerIpc() {
   }));
   ipcMain.handle('settings:set', (_e, patch) => {
     if (patch && typeof patch.autoUpdate === 'boolean') { config.autoUpdate = patch.autoUpdate; saveConfig(); }
+    if (patch && typeof patch.autoSchedule === 'boolean' && (config.autoSchedule !== false) !== patch.autoSchedule) { config.autoSchedule = patch.autoSchedule; saveConfig(); }
     return true;
   });
+  ipcMain.handle('assistant:get', assistantInfo);
+  ipcMain.handle('assistant:set', (_e, patch) => {
+    const s = assistantLink.readSettings(config);
+    const ids = readBases().map((b) => b.id);
+    const next = { enabled: s.enabled, bases: s.bases.filter((id) => ids.includes(id)) };
+    if (typeof patch.enabled === 'boolean') next.enabled = patch.enabled;
+    if (Array.isArray(patch.bases)) next.bases = patch.bases.filter((id) => ids.includes(id));
+    config.assistant = next;
+    saveConfig();
+    syncAssistant();
+    return assistantInfo();
+  });
+  ipcMain.handle('assistant:connect', connectClaude);
+  ipcMain.handle('assistant:copy', () => { clipboard.writeText(claudeCodeCommand()); return true; });
   ipcMain.handle('bases:list', listBases);
   ipcMain.handle('bases:current', () => ({ id: currentBase, name: baseName() }));
   ipcMain.handle('bases:switch', (_e, id) => switchBase(id));
@@ -1083,6 +1144,7 @@ if (!app.requestSingleInstanceLock()) {
     recoverTimer();
     dailyBackup();
     registerIpc();
+    syncAssistant();
     buildAppMenu();
     createTray();
     createWindow();
@@ -1117,6 +1179,7 @@ if (!app.requestSingleInstanceLock()) {
     e.preventDefault();
     requestRendererFlush().then(() => {
       quitReady = true;
+      if (stopAssistant) { stopAssistant(); stopAssistant = null; }
       if (state.timer.running) timerPause();
       writeNow();
       app.quit();

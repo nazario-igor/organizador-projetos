@@ -2314,9 +2314,29 @@ function entryModal(e) {
   upd();
 }
 
+// Ajustes → Assistente: o que o Claude pode acessar e como ligar o conector.
+function assistantSection(a) {
+  const st = { connected: '✓ Conectado ao app do Claude neste Mac. Se ele já estava aberto, feche e abra de novo.', off: 'Ainda não conectado ao app do Claude.', missing: 'Não encontrei o app do Claude neste Mac.' }[a.claude];
+  return `
+    <h3>Assistente (Claude)</h3>
+    <p class="muted">Com o conector, o Claude consulta e preenche projetos, tarefas, reuniões, anotações e briefing quando você pede. Ele não exclui nada nem altera as horas registradas.</p>
+    <label class="check"><input type="checkbox" data-bind="assistant-on" ${a.enabled ? 'checked' : ''}> Permitir que o Claude acesse as bases escolhidas</label>
+    ${a.enabled ? `
+      <div class="as-bases">${a.bases.map((b) => `<label class="check"><input type="checkbox" data-bind="assistant-base" data-id="${b.id}" ${b.allowed ? 'checked' : ''}> ${U.esc(b.name)}${b.current ? ' <span class="muted small">(aberta)</span>' : ''}</label>`).join('')}</div>
+      ${a.bases.some((b) => b.allowed) ? '' : '<p class="small danger-text">Escolha pelo menos uma base.</p>'}
+      <p class="small">${st}</p>
+      <div class="settings-actions">
+        <button class="btn${a.claude === 'off' ? ' primary' : ''}" data-action="assistant-connect" ${a.claude === 'missing' ? 'disabled' : ''}>${a.claude === 'connected' ? 'Conectar de novo' : 'Conectar ao app do Claude'}</button>
+        <button class="btn" data-action="assistant-code" title="Para colar no Terminal, se você usa o Claude Code">Copiar comando do Claude Code</button>
+      </div>` : ''}
+    <p class="muted small">O conector funciona só neste Mac. O que o Claude consultar é enviado a ele, como numa conversa. Antes de ele alterar uma base, o app guarda uma cópia na subpasta <b>backups</b>.</p>`;
+}
+const drawAssistant = (a) => { const el = $('#setAssistant'); if (el) el.innerHTML = assistantSection(a); };
+
 async function settingsModal() {
   const i = await api.dataInfo();
   const where = i.external ? 'pendrive ou HD externo' : i.custom ? 'pasta escolhida' : 'pasta padrão deste Mac';
+  const as = await api.assistantInfo();
   const last = i.lastUpdateCheck ? new Date(i.lastUpdateCheck).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '';
   modal({
     title: 'Ajustes',
@@ -2351,6 +2371,7 @@ async function settingsModal() {
         </div>
         <p class="muted small">Ao mover, as bases e os backups são copiados para a pasta nova, e a anterior não é apagada. Com pendrive ou HD externo, conecte o disco antes de abrir o app; se ele for desconectado com o app aberto, as alterações ficam guardadas e são salvas quando ele voltar. Evite usar o app em dois Macs ao mesmo tempo.</p>
       </section>
+      <section class="set-sec" id="setAssistant">${assistantSection(as)}</section>
       <section class="set-sec">
         <h3>Atualizações</h3>
         <p>Versão instalada: <b>${U.esc(i.version)}</b>${last ? ` <span class="muted small">· última verificação: ${last}</span>` : ''}</p>
@@ -2758,6 +2779,12 @@ const ACTIONS = {
   },
 
   'data-reveal': () => api.revealData(),
+  'assistant-connect': async () => {
+    const r = await api.connectClaude();
+    if (r.error) { alert(r.error); return; }
+    drawAssistant(await api.assistantInfo());
+  },
+  'assistant-code': async (el) => { await api.copyClaudeCode(); el.textContent = 'Copiado ✓'; },
   'data-export': async () => { await flush(); api.exportData(); },
   'data-import': async () => { await flush(); if (await api.importData()) closeModal(); },
   'data-dir': async () => { await flush(); if (await api.chooseDataDir()) settingsModal(); },
@@ -2796,6 +2823,12 @@ const refreshNoteList = U.debounce(() => {
 const BINDS = {
   'day-h0': (el) => { prefs.dayH0 = +el.value; savePrefs(); renderContent(); },
   'day-h1': (el) => { prefs.dayH1 = +el.value; savePrefs(); renderContent(); },
+  'assistant-on': async (el) => {
+    const a = await api.assistantInfo();
+    // Na primeira vez, sugere a base aberta.
+    drawAssistant(await api.setAssistant({ enabled: el.checked, ...(el.checked && !a.bases.some((b) => b.allowed) ? { bases: [BASE.id] } : {}) }));
+  },
+  'assistant-base': async () => drawAssistant(await api.setAssistant({ bases: $$('[data-bind=assistant-base]:checked').map((x) => x.dataset.id) })),
   'auto-update': (el) => api.setSettings({ autoUpdate: el.checked }),
   'timer-project': async (el) => { el.blur(); await flush(); S = await api.timerUpdate({ projectId: el.value, taskId: null }); renderTimer(true); renderSidebar(); },
   'timer-task': async (el) => { await flush(); S = await api.timerUpdate({ projectId: $('#timerBox [data-bind=timer-project]').value, taskId: el.value || null }); },
@@ -2803,7 +2836,7 @@ const BINDS = {
   'dash-project': (el) => { dashFilters().project = el.value; savePrefs(); renderContent(); },
   'adm-set-status': (el) => { proj(el.dataset.id).status = el.value; commit(); },
   'cal-tag': (el) => { prefs.calTag = el.value || null; savePrefs(); renderContent(); },
-  'gantt-auto': (el) => { prefs.autoSchedule = el.checked; savePrefs(); commit(); },
+  'gantt-auto': (el) => { prefs.autoSchedule = el.checked; savePrefs(); api.setSettings({ autoSchedule: el.checked }); commit(); },
   'cal-project': (el) => { prefs.calProject = el.value || null; savePrefs(); renderContent(); },
   'cal-done': (el) => { prefs.calShowDone = el.checked; savePrefs(); renderContent(); },
   'h-project': (el) => { prefs.hProject = el.value || null; savePrefs(); renderContent(); },
@@ -2877,6 +2910,29 @@ api.onState((s) => {
   if (typing) { renderTimer(); renderSidebar(); } else render();
 });
 
+// O assistente alterou itens: junta só eles. Os objetos são mantidos, para uma janela de edição aberta continuar valendo.
+api.onAssistantChanged(({ base, patch }) => {
+  if (!S || base !== BASE?.id) return;
+  for (const [k, items] of Object.entries(patch)) {
+    const old = new Map((S[k] ||= []).map((x) => [x.id, x]));
+    for (const it of items) {
+      const cur = old.get(it.id);
+      if (!cur) { S[k].push(it); continue; }
+      for (const f of Object.keys(cur)) if (!(f in it)) delete cur[f];
+      Object.assign(cur, it);
+    }
+  }
+  prepareState();
+  save();
+  // Digitando numa anotação ou no briefing: só redesenha se o assistente mudou justamente esse texto.
+  const el = document.activeElement;
+  const bind = el?.dataset?.bind;
+  let typing = bind === 'timer-desc';
+  if (bind === 'note-body' || bind === 'note-title') { const n = S.notes.find((x) => x.id === el.dataset.id); typing = n && (bind === 'note-body' ? n.body : n.title) === el.value; }
+  if (bind === 'brief') typing = ((proj(view.projectId)?.briefing || {})[el.dataset.key] || '') === el.value;
+  if (typing) { renderTimer(); renderSidebar(); } else render();
+});
+
 // O app pediu para salvar agora (vai fechar, exportar ou trocar de pasta).
 api.onFlush(async () => { if (saveT) await flush(); api.flushed(); });
 
@@ -2901,6 +2957,7 @@ function markTheme(theme) {
   S = await api.getState();
   prepareState();
   render(true);
+  api.setSettings({ autoSchedule: prefs.autoSchedule !== false }); // o assistente segue a mesma escolha
 })();
 
 // Soltar arquivos/links fora de um editor de links não deve trocar a página.

@@ -62,6 +62,24 @@ são salvas quando ele voltar. Todas as bases vão junto. Evite usar o app nos d
 
 Quando o Mac entra em repouso, o timer pausa sozinho para não contar horas com o computador fechado.
 
+## Usar com o Claude
+
+O app traz um conector (MCP) para o Claude consultar e preencher os seus projetos quando você pedir. Ele vem desligado.
+
+1. Em **⚙︎ Ajustes → Assistente (Claude)**, ligue o acesso e escolha as bases liberadas.
+2. Clique em **Conectar ao app do Claude** e depois feche e abra o Claude. No Claude Code, use **Copiar comando do Claude Code** e cole no Terminal.
+3. Peça, por exemplo: "o que está atrasado no Organizador?" ou "crie no projeto X as tarefas que saíram desta ata".
+
+**O que ele faz:** consulta projetos, agenda, horas e anotações; cria e edita projetos, briefing, tarefas, subtarefas, entregas,
+reuniões e anotações. **O que ele não faz:** excluir itens, arquivar projetos ou alterar horas registradas.
+
+O conector roda só no seu Mac e não abre nada na rede; ele não funciona no Claude do celular, do site ou da nuvem. O que o
+Claude consulta é enviado a ele, como numa conversa. Antes de uma alteração, o app guarda uma cópia da base em `backups`
+(arquivos `antes-do-assistente-…`, no máximo um a cada 10 minutos), que pode ser trazida de volta por **Importar backup…**.
+
+O código fica em `assistant/`: `tools.js` (ações e validação), `mcp.js` (conector), `link.js` (soquete local com o app aberto)
+e `bases.js` (arquivos das bases).
+
 ## Rodar a partir do código
 
 Precisa do [Node.js](https://nodejs.org) (versão LTS).
